@@ -1,0 +1,34 @@
+# STM32CubeIDE / Eclipse build artifacts
+Debug/
+Release/
+*.o
+*.d
+*.su
+*.cyclo
+*.elf
+*.bin
+*.hex
+*.map
+*.list
+.metadata/
+.settings/
+
+# SolidWorks temp & lock files
+~$*.SLDPRT
+~$*.SLDASM
+~$*.SLDDRW
+
+# Python / RL simulation cache
+__pycache__/
+*.pyc
+.venv/
+venv/
+wandb/
+logs/
+*.ckpt
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
