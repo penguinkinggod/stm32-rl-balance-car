@@ -1,6 +1,7 @@
-# STM32CubeIDE / Eclipse build artifacts
+# STM32CubeIDE / CMake / Eclipse build artifacts
 Debug/
 Release/
+build/
 *.o
 *.d
 *.su
@@ -12,6 +13,9 @@ Release/
 *.list
 .metadata/
 .settings/
+.clangd
+.mxproject
+compile_commands.json
 
 # SolidWorks temp & lock files
 ~$*.SLDPRT
