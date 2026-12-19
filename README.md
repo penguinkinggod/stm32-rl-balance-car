@@ -2,10 +2,10 @@
 
 > **AI-Agent-Ready** 的开源二轮自平衡小车：**STM32F103C8T6 + WHEELTEC R1 (MG310 双霍尔编码器)**，内置 **并联 PID 闭环（实测倾角锁定 `±0.5°`、位移 `< 1.5 mm`）** 与 **MuJoCo + PPO 强化学习 Sim2Real 纯 C 推理引擎**，蓝牙一条命令 `P` / `RL` 无缝切换！
 
-![Status](https://img.shields.io/badge/Balance-Locked_%C2%B10.5%C2%B0-brightgreen)
+![Status](https://img.shields.io/badge/PID-Verified_%C2%B10.5%C2%B0-brightgreen)
 ![MCU](https://img.shields.io/badge/MCU-STM32F103C8T6-03234B)
 ![Motor](https://img.shields.io/badge/Motor-MG310%20Hall%20Encoder-orange)
-![RL](https://img.shields.io/badge/RL-MuJoCo%20%2B%20PPO%20Sim2Real-blue)
+![RL](https://img.shields.io/badge/RL-Sim_Verified_(Real_Test_WIP)-yellow)
 ![License](https://img.shields.io/badge/License-MIT-lightgrey)
 
 ---
@@ -30,8 +30,8 @@
 ## ✨ 核心亮点
 
 - **双引擎实时切换（`P` / `RL`）**：
-  - **并联 PID 引擎**（200 Hz 直立 PD + 100 Hz 真实编码器速度/位置 PI + Z 轴陀螺仪 `YK` 防转环）：参考 WHEELTEC MiniBalance 经典结构，实测桌面站立倾角锁定 **`±0.5°`**，500 ms 编码器波动仅 **`±9` 脉冲**（位移 `< 1.5 mm`）。
-  - **MuJoCo PPO Sim2Real 引擎**（`7 → 32 → 32 → 1` Tanh MLP，纯 C99 零依赖，仅占 ~5 KB Flash）：基于真实 MG310 参数 + **域随机化**（摩擦系数 `0.22` 光滑瓷砖 ~ `1.25` 鼠标垫、质量/重心偏移、`±1.5°` 零点误差、外力推搡、强平滑惩罚 `Δu²`）训练，评估 **1200/1200 满步 100% 存活**。
+  - **并联 PID 引擎（✅ 已真机验收）**：200 Hz 直立 PD + 100 Hz 真实编码器速度/位置 PI + Z 轴陀螺仪 `YK` 防转环，参考 WHEELTEC MiniBalance 经典结构，实测桌面站立倾角锁定 **`±0.5°`**，500 ms 编码器波动仅 **`±9` 脉冲**（位移 `< 1.5 mm`）。
+  - **MuJoCo PPO Sim2Real 引擎（🧪 仿真满步通过，真机待实测）**：`7 → 32 → 32 → 1` Tanh MLP，纯 C99 零依赖（仅占 ~5 KB Flash）。基于真实 MG310 参数 + **域随机化**（摩擦系数 `0.22` 光滑瓷砖 ~ `1.25` 鼠标垫、质量/重心偏移、`±1.5°` 零点误差、外力推搡、强平滑惩罚 `Δu²`）训练，评估 **1200/1200 满步 100% 存活**（真机上车效果待后续实测微调）。
 - **开箱即用抗坑工程化**：
   - `I2C1` 总线 `BUSY` 死锁硬件自愈（9 个 SCL 脉冲 + 外设复位，彻底告别电机干扰卡死）；
   - Flash Page 63（`0x0800FC00`）掉电保存全部参数、电机/编码器极性；
