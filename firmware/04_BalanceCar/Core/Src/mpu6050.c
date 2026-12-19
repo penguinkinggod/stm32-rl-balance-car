@@ -5,7 +5,58 @@
 #define RAD_TO_DEG        57.2957795f
 #define ACCEL_SENS_2G     16384.0f   /* +/- 2g         */
 #define GYRO_SENS_2000DPS 16.4f      /* +/- 2000 deg/s */
-#define MPU_I2C_TIMEOUT   20U
+#define MPU_I2C_TIMEOUT   4U
+
+static void i2c_short_delay(void)
+{
+    for (volatile uint32_t i = 0; i < 60U; i++) {
+        __NOP();
+    }
+}
+
+void MPU6050_RecoverBus(I2C_HandleTypeDef *hi2c)
+{
+    if (hi2c == NULL || hi2c->Instance != I2C1) {
+        return;
+    }
+
+    HAL_I2C_DeInit(hi2c);
+
+    GPIO_InitTypeDef gpio = {0};
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    gpio.Pin   = GPIO_PIN_6 | GPIO_PIN_7;
+    gpio.Mode  = GPIO_MODE_OUTPUT_OD;
+    gpio.Pull  = GPIO_NOPULL;
+    gpio.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(GPIOB, &gpio);
+
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6 | GPIO_PIN_7, GPIO_PIN_SET);
+    i2c_short_delay();
+
+    /* Fast 9 SCL clock pulses (~0.2 ms total) to release any slave holding SDA low */
+    for (int i = 0; i < 9; i++) {
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
+        i2c_short_delay();
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+        i2c_short_delay();
+    }
+
+    /* Generate STOP condition */
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, GPIO_PIN_RESET);
+    i2c_short_delay();
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+    i2c_short_delay();
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, GPIO_PIN_SET);
+    i2c_short_delay();
+
+    /* Hard-reset I2C1 peripheral silicon to clear STM32F1 BUSY errata cleanly */
+    __HAL_RCC_I2C1_FORCE_RESET();
+    i2c_short_delay();
+    __HAL_RCC_I2C1_RELEASE_RESET();
+    i2c_short_delay();
+
+    HAL_I2C_Init(hi2c);
+}
 
 static void Kalman1D_Init(Kalman1D_t *kf, float init_angle)
 {
@@ -17,7 +68,7 @@ static void Kalman1D_Init(Kalman1D_t *kf, float init_angle)
     kf->P[1][1]   = 0.0f;
     kf->Q_angle   = 0.001f;
     kf->Q_bias    = 0.003f;
-    kf->R_measure = 0.03f;
+    kf->R_measure = 0.35f; /* Trust gyro more during sharp acceleration to prevent accel-coupling runaway */
 }
 
 static float Kalman1D_Update(Kalman1D_t *kf, float new_angle, float new_rate, float dt)
@@ -63,7 +114,13 @@ static HAL_StatusTypeDef MPU6050_ReadRaw(I2C_HandleTypeDef *hi2c, MPU6050_t *dev
     HAL_StatusTypeDef ret = HAL_I2C_Mem_Read(hi2c, MPU6050_ADDR, MPU6050_REG_ACCEL_XOUT_H,
                                              I2C_MEMADD_SIZE_8BIT, buf, 14, MPU_I2C_TIMEOUT);
     if (ret != HAL_OK) {
-        return ret;
+        /* Auto-heal STM32F1 I2C1 BUSY/EMI lockup in <0.3 ms and retry once immediately */
+        MPU6050_RecoverBus(hi2c);
+        ret = HAL_I2C_Mem_Read(hi2c, MPU6050_ADDR, MPU6050_REG_ACCEL_XOUT_H,
+                               I2C_MEMADD_SIZE_8BIT, buf, 14, MPU_I2C_TIMEOUT);
+        if (ret != HAL_OK) {
+            return ret;
+        }
     }
 
     dev->raw_ax = (int16_t)((buf[0]  << 8) | buf[1]);
@@ -84,9 +141,18 @@ HAL_StatusTypeDef MPU6050_Init(I2C_HandleTypeDef *hi2c, MPU6050_t *dev, uint8_t 
 
     memset(dev, 0, sizeof(MPU6050_t));
 
+    if (__HAL_I2C_GET_FLAG(hi2c, I2C_FLAG_BUSY) != RESET) {
+        MPU6050_RecoverBus(hi2c);
+    }
+
     /* 1. Read WHO_AM_I (0x68 = MPU6050, 0x70 = MPU6500 / compatible clone) */
     ret = HAL_I2C_Mem_Read(hi2c, MPU6050_ADDR, MPU6050_REG_WHO_AM_I,
                            I2C_MEMADD_SIZE_8BIT, &id, 1, MPU_I2C_TIMEOUT);
+    if (ret != HAL_OK) {
+        MPU6050_RecoverBus(hi2c);
+        ret = HAL_I2C_Mem_Read(hi2c, MPU6050_ADDR, MPU6050_REG_WHO_AM_I,
+                               I2C_MEMADD_SIZE_8BIT, &id, 1, MPU_I2C_TIMEOUT);
+    }
     if (who_am_i != NULL) {
         *who_am_i = id;
     }

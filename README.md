@@ -1,111 +1,137 @@
-# STM32 Two-Wheeled RL Self-Balancing & Line-Following Robot
+# STM32 Dual-Engine Balancing Car (PID + MuJoCo PPO Sim2Real)
 
-> 基于 **STM32F103C8T6 + 全开源 3D 打印结构 + MuJoCo 强化学习（Sim2Real）** 的低成本二轮自平衡 & 黑线循迹小车。
+> **AI-Agent-Ready** 的开源二轮自平衡小车：**STM32F103C8T6 + WHEELTEC R1 (MG310 双霍尔编码器)**，内置 **并联 PID 闭环（实测倾角锁定 `±0.5°`、位移 `< 1.5 mm`）** 与 **MuJoCo + PPO 强化学习 Sim2Real 纯 C 推理引擎**，蓝牙一条命令 `P` / `RL` 无缝切换！
 
-![Status](https://img.shields.io/badge/Status-In%20Progress-blue)
+![Status](https://img.shields.io/badge/Balance-Locked_%C2%B10.5%C2%B0-brightgreen)
 ![MCU](https://img.shields.io/badge/MCU-STM32F103C8T6-03234B)
-![CAD](https://img.shields.io/badge/CAD-OpenCASCADE%20%2F%20SolidWorks-orange)
-![RL](https://img.shields.io/badge/RL-MuJoCo%20%2B%20PPO%20Sim2Real-green)
+![Motor](https://img.shields.io/badge/Motor-MG310%20Hall%20Encoder-orange)
+![RL](https://img.shields.io/badge/RL-MuJoCo%20%2B%20PPO%20Sim2Real-blue)
 ![License](https://img.shields.io/badge/License-MIT-lightgrey)
 
 ---
 
-## 1. 项目简介（Project Overview）
+## ⚡ 交给你的 AI 一键部署（AI-Agent Quickstart）
 
-本项目是一个从零 DIY 的超低成本二轮自平衡机器人，目标很简单：**把结构公差、硬件接线、死区标定、PID 调参和 Sim2Real 仿真训练的坑全部踩完，让后来者集齐几十到百元级的常见淘宝散件，照着文档几小时就能无脑复刻、直接站起来跑！**
-
-- **低成本保姆级复刻（Turnkey DIY）**：全套采用极易买到的常见散件（STM32F103C8T6 + TT 电机 + MPU6050 + 常见驱动板 + 14500 电池），提供零支撑 3D 打印文件、明确引脚表、开箱即用固件与训练好的 RL 权重，最大程度降低复刻门槛。
-- **机械结构全开源**：使用 OpenCASCADE（Python 脚本）参数化生成双层 3D 打印车架（提供 `.step` 与 `.stl`），平放打印**零支撑**，外侧全开放防蹭轮设计，顶层电池托板自动前移配平重心。
-- **双引擎平衡控制**：
-  - 传统 **PID 平衡引擎**（含 TT 电机死区补偿 + 历史 PWM 虚拟速度估算）用于快速验证硬件闭环；
-  - 进阶 **强化学习 RL 引擎**（MuJoCo 仿真 + PPO + 域随机化训练，导出轻量级纯 C 权重部署至 STM32 实时推理）。
-- **上层拓展功能**：以全局平衡为底层背景板，叠加 **红外黑线循迹寻路** 与 **手机蓝牙遥控 / 在线调参**。
-
-<!-- 后续把小车实物照 / 站立演示 GIF 放到 assets/ 目录后取消下面注释即可展示 -->
-<!--
-## 2. 实物与演示（Demo）
-![Robot Photo](assets/robot_photo.jpg)
-![Balancing Demo](assets/balance_demo.gif)
--->
-
----
-
-## 2. 目录结构（Repository Structure）
+把下面这段话直接复制给你的 AI 编程助手（Antigravity / Claude Code / Cursor / Codex），它就能照着仓库完成**编译 → 烧录 → 校验编码器 → 调参起飞**：
 
 ```text
-stm32-rl-balance-car/
-├── hardware/
-│   ├── step/        # 可编辑 B-Rep 单零件 STEP 模型（SolidWorks / Fusion360 / 拓竹切片直开）
-│   ├── stl/         # 3D 打印高精度 STL 模型（平放零支撑）
-│   └── scripts/     # OpenCASCADE 参数化建模 Python 脚本
-├── firmware/
-│   └── 04_BalanceCar/  # STM32CubeMX + CMake HAL 固件（MPU6050 卡尔曼 + OLED 仪表盘 + TIM2 PWM + 串口交互）
-├── rl_sim/          # MuJoCo 物理仿真 + PPO 训练与 C 权重导出脚本（规划中）
-├── docs/            # 硬件实测记录、接线与调试档案
-└── assets/          # 实物图与演示动图
+请阅读本仓库的 README.md 和 docs/CAR_PROJECT.md，帮我完成 STM32F103C8T6 + WHEELTEC R1 (MG310) 平衡车的部署与调试：
+1. 检查并编译 firmware/04_BalanceCar（CMake + ARM GCC），确认 0 错误。
+2. 如果我已接好 ST-Link，请用 STM32_Programmer_CLI.exe (-c port=SWD mode=UR -w ...elf -v -rst) 帮我烧录。
+3. 引导我通过 JDY-33 蓝牙（9600bps, ASCII + CRLF）依次完成：
+   - 核对双路编码器 E:L,R 向前推均为正数（反了用 EL/ER）
+   - 核对 M 250 两轮向前转（反了用 IL/IR）与倾角方向（IA）
+   - 抓零点 Z0 并加载参考参数：KP 55, KD 1.8, KV 0.65, KI 0.08, YK 2.0, DZ 55 55 -> SAVE
+4. 如果我要微调或重训强化学习策略，使用 rl_sim/env_balance_car_r1.py 与 train_ppo_r1.py，导出到 Core/Inc/rl_actor.h 后重新编译烧录。
 ```
 
 ---
 
-## 3. 硬件清单（BOM）
+## ✨ 核心亮点
 
-| 模块 | 规格 / 型号 | 说明 |
+- **双引擎实时切换（`P` / `RL`）**：
+  - **并联 PID 引擎**（200 Hz 直立 PD + 100 Hz 真实编码器速度/位置 PI + Z 轴陀螺仪 `YK` 防转环）：参考 WHEELTEC MiniBalance 经典结构，实测桌面站立倾角锁定 **`±0.5°`**，500 ms 编码器波动仅 **`±9` 脉冲**（位移 `< 1.5 mm`）。
+  - **MuJoCo PPO Sim2Real 引擎**（`7 → 32 → 32 → 1` Tanh MLP，纯 C99 零依赖，仅占 ~5 KB Flash）：基于真实 MG310 参数 + **域随机化**（摩擦系数 `0.22` 光滑瓷砖 ~ `1.25` 鼠标垫、质量/重心偏移、`±1.5°` 零点误差、外力推搡、强平滑惩罚 `Δu²`）训练，评估 **1200/1200 满步 100% 存活**。
+- **开箱即用抗坑工程化**：
+  - `I2C1` 总线 `BUSY` 死锁硬件自愈（9 个 SCL 脉冲 + 外设复位，彻底告别电机干扰卡死）；
+  - Flash Page 63（`0x0800FC00`）掉电保存全部参数、电机/编码器极性；
+  - 全部代码直接在 `Core/Src/` 完成外设配置，**无需重新打开 CubeMX 点引脚**。
+- **纯蓝牙命令行调参**：不需要改代码重烧，网页串口（ASCII + CRLF）发一条指令即时生效。
+
+---
+
+## 📁 目录结构
+
+```text
+stm32-rl-balance-car/
+├── firmware/
+│   └── 04_BalanceCar/         # STM32F103C8T6 CMake HAL 完整固件
+│       ├── Core/Inc/
+│       │   ├── encoder.h      # TIM2/TIM3 4x 霍尔编码器驱动
+│       │   ├── motor.h        # TIM1 1kHz PWM + TB6612FNG + 软死区
+│       │   ├── balance_ctrl.h # 并联 PID / PPO RL 双引擎 + Flash 存参
+│       │   └── rl_actor.h     # 自动导出的 PPO 纯 C 推理网络
+│       └── Core/Src/          # encoder.c / motor.c / balance_ctrl.c / mpu6050.c / main.c
+├── rl_sim/                    # MuJoCo + Stable-Baselines3 PPO 训练与导出
+│   ├── balance_car_r1.xml     # WHEELTEC R1 MG310 真实尺寸物理模型
+│   ├── env_balance_car_r1.py  # 真编码器 7D 观测 + 域随机化环境
+│   ├── train_ppo_r1.py        # 8 核并行 PPO 训练脚本（45 万步）
+│   ├── export_stm32_c.py      # PyTorch -> C99 头文件导出（含数值一致性校验）
+│   └── models_r1/             # 训练好的 R1 best_model.zip
+└── docs/
+    └── CAR_PROJECT.md         # 完整踩坑演进记录、实测数据与调参笔记
+```
+
+---
+
+## 🛒 硬件清单（BOM）
+
+| 部件 | 规格 / 型号 | 说明 |
 | :--- | :--- | :--- |
-| **主控板** | `STM32F103C8T6` 最小系统板 | 搭配 4 排彩针电源扩展板（板载 `6-30V -> 5V/3.3V` DC-DC 降压与电源开关） |
-| **姿态传感器** | `MPU6050` / `MPU6500` 兼容款（6 轴 IMU） | 硬件 `I2C1` (400 kHz) 读取倾角（Pitch/Roll）与角速度（Gyro），板载卡尔曼滤波 |
-| **屏幕（选配）** | `0.96 寸 4 针 OLED`（SSD1306） | 硬件 `I2C2` 实时显示姿态角、模式与 PWM 状态 |
-| **电机驱动** | `L9110S_FOUR`（当前桌面联调） / `TB6612FNG`（备用升级） | 模块化 `motor.c` 封装，可按需无缝切换驱动板 |
-| **动力电机** | 侧出轴无编码器直流减速 TT 电机 × 2 | `20 × 22 × 65 mm`，配 `65 × 25 mm` 车轮 |
-| **寻路模块** | `5 路 TCRT5000` 红外循迹模块 | 安装于底壳车头调节槽，底面离地 `17.8 mm` 黄金检测高度 |
-| **无线通信** | `JDY-33` 双模蓝牙模块（SPP3.0 + BLE4.2） | 手机遥控 + 无线调参 + 模式切换 |
-| **供电系统** | 4 槽 5 号电池盒（2 节 `14500` 3.7V 锂电 + 2 个占位筒） | 输出 `7.4V` 稳压供电，顶置安装抬高倒立摆重心 |
-| **结构件** | 3D 打印底壳 + 顶层电池托板 + M3 铜柱/螺丝 | PLA / PETG，填充 20%~25%，零支撑打印 |
+| **主控** | `STM32F103C8T6` 最小系统板 + 黑色扩展板 | 板载 `VIN 6-30V` 螺丝端子、5V/3.3V 稳压、Type-C 口 |
+| **底盘 & 电机** | **WHEELTEC R1** 双层亚克力底盘 + 金属 U 型支架 + **2 × MG310** | `7.4V`, `1:20` 减速比, `400 RPM`, 霍尔编码器 `1040 脉冲/圈`, `48 mm` 橡胶轮 |
+| **电机驱动** | `TB6612FNG` 模块 | `1 kHz` PWM，`VCC / STBY → 5V`，`VM → VIN+` |
+| **姿态传感器** | `MPU6050` 模块（实测 `WHO_AM_I = 0x70` 兼容款） | 硬件 `I2C1` (200 kHz)，芯片朝上水平贴牢 |
+| **无线通信** | `JDY-33` 双模蓝牙（`9600 bps`） | `USART1`，网页串口在线调参与遥控 |
+| **电源 & 滤波** | `2 × 14500 3.7V` 锂电（带开关 2 节串联盒）+ `470µF / 16V` 高频电容 | 电容并接 `VIN+ / VIN-` 吸收电机启停尖峰 |
+| **选配** | `0.96 寸 OLED`（I2C2）/ `5 路 TCRT5000` 巡线 | OLED 当前暂拆，不影响主控与蓝牙 |
 
 ---
 
-## 4. 引脚分配（Pinout）
+## 🔌 引脚分配与 MG310 接线核对
 
-| 外设模块 | 接口 / 功能 | STM32 引脚 | 备注 |
+| 模块 | 信号 / 引脚 | STM32 引脚 | 注意事项 |
 | :--- | :--- | :--- | :--- |
-| **MPU6050 / 6500** | `I2C1_SCL` / `I2C1_SDA` | `PB6` / `PB7` | 400 kHz，3.3V 供电 |
-| **OLED（选配）** | `I2C2_SCL` / `I2C2_SDA` | `PB10` / `PB11` | 独立 I2C 不冲突 |
-| **串口 / 蓝牙** | `USART1_TX` / `USART1_RX` | `PA9` / `PA10` | 115200 bps，支持中断交互指令（`M / S / B / IL / IR`） |
-| **电机驱动（当前 L9110S）** | `TIM2 CH1~CH4` 4 路 PWM | `PA0` ~ `PA3` | 18 kHz PWM（`PA0/PA1` 左轮，`PA2/PA3` 右轮）；换用 `TB6612FNG` 时改 `PA0/PA1` + `PB12~PB15` |
-| **黑线循迹** | 5 路数字输入 (`GPIO`) | `PA4` ~ `PA7`, `PB0` | 黑线=`0`，白底=`1` |
-| **控制节拍** | 定时中断 (`TIM3`) | 内部定时器 | 5 ms（200 Hz） |
+| **左电机编码器 (`TIM2`)** | 白(3=A) / 黄(4=B) | `PA0` / `PA1` | 蓝(2) 接 **`3.3V`**，黑(5) 接 **`GND`** |
+| **右电机编码器 (`TIM3`)** | 白(3=A) / 黄(4=B) | `PA6` / `PA7` | ⚠️ **PA0/1/6/7 不耐 5V，务必接 3.3V！** |
+| **左/右电机 PWM (`TIM1`)** | `PWMA` / `PWMB` | `PA8` / `PA11` | `1 kHz` PWM |
+| **电机方向 (`TB6612`)** | `AIN1/2` / `BIN1/2` | `PB12/13` / `PB14/15` | 红(6)=电机+，绿(1)=电机- |
+| **MPU6050 (`I2C1`)** | `SCL` / `SDA` | `PB6` / `PB7` | `200 kHz`，`3.3V` 供电 |
+| **JDY-33 蓝牙 (`USART1`)** | `TX` / `RX` | `PA10` / `PA9` | `9600 bps`（交叉接线） |
+| **控制中断 (`TIM4`)** | 内部定时器 | — | `5 ms`（200 Hz） |
 
 ---
 
-## 5. 3D 打印结构说明（Mechanical Design）
+## 🎮 蓝牙串口指令速查（`9600 bps`, ASCII + CRLF, 每次一条）
 
-> [!WARNING]
-> **v2.0 底壳试装已知问题（Known Issues — 暂不建议直接照单打印，近期将发布 `v2.1` 修复）**
-> 1. **TT 电机槽偏紧**：目前实装需要轻微修薄/打磨电机外壳才能塞入（v2.1 将放宽槽位公差）；
-> 2. **内侧壁干涉电机凸起**：TT 电机减速箱侧面有一个塑料防脱卡扣圆形凸起，会顶住 3.5 mm 内壁导致电机平面悬空，目前需手动削平凸起（v2.1 将在对应位置直接开避让孔）；
-> 3. **内轴码盘干涉**：TT 电机内侧出轴自带的黑色 20 格光栅码盘会被底板卡住，目前需拔下码盘（v2.1 将增加码盘避让槽，方便后续选装测速）。
->
-> 待全部电子件装车实测完毕后，会一次性汇总所有干涉点并更新 `v2.1` 单零件 STEP/STL。
+| 指令 | 作用 |
+| :--- | :--- |
+| `S` / `P` / `RL` | 停机 / 切并联 PID / 切 MuJoCo PPO 强化学习 |
+| `SAVE` / `I` | 保存当前全部参数与极性至 Flash / 查看当前参数 |
+| `M <L> [R]` | 手动开环测试电机 PWM（如 `M 250`），范围 `-1000..1000` |
+| `IL` / `IR` / `IA` | 一键翻转 左电机 / 右电机 / 倾角轴 极性 |
+| `EL` / `ER` | 一键翻转 左编码器 / 右编码器 计数方向 |
+| `Z0` / `Z <deg>` | 捕获当前角度为零点 / 手动设定机械平衡角 |
+| `KP/KD/KV/KI/YK/DZ` | 在线修改 直立P / 直立D / 速度P / 位置I / 防转 / 死区 |
+| `F` / `B` / `L` / `R` / `X` | 前进 / 后退 / 左转 / 右转 / 原地悬停 |
 
-- **底壳**（`hardware/step/balance_car_v2_base.step`，`114 × 92 × 29 mm`）：
-  - 针对实测轮距电机壳仅 `3~4 mm` 的问题，采用**单内侧 3.5 mm 加厚壁 + 外侧全开放设计**，彻底杜绝蹭轮；
-  - 装电机时将 `M3×30` 螺丝**从外往里穿**（薄螺丝头贴外侧），螺母拧在车内；
-  - 预留 `46 × 73 mm` 拓展板调节腰孔与车头黑线循迹双跑道槽。
-- **顶层电池托板**（`hardware/step/balance_car_v2_top_deck.step`，`72 × 88.8 × 13 mm`）：
-  - 通过 4 根 `M3×35~45 mm` 铜柱架设于底壳上方，抬高重心减缓倒立摆倾倒角加速度；
-  - 适配 `59 × 63 mm` 电池盒并前移 `4 mm` 自动配平 TT 电机尾部重量，四角自带沉头孔不顶电池盒。
-
----
-
-## 6. 开发路线图（Roadmap）
-
-- [x] **Phase 0（结构建模）**：实测全套 DIY 硬件尺寸，完成参数化 OpenCASCADE 3D 结构设计并导出单零件 STEP/STL，底壳已 3D 打印并完成电机试装
-- [x] **Phase 1（底层外设联调）**：跑通 STM32 HAL 库 `I2C1` MPU6050/6500 卡尔曼姿态解算 + `I2C2` OLED 实时仪表盘 + `TIM3` 5ms 控制节拍 + `TIM2` 18 kHz PWM 电机驱动与串口交互指令（`M / S / B / IL / IR`）
-- [ ] **Phase 2（PID 平衡站立）**：接入 7.4V 锂电，完成死区标定与串级 PID（直立环 + 历史 PWM 虚拟速度环）稳态站立
-- [ ] **Phase 3（上层功能）**：接入 `JDY-33` 蓝牙遥控与 5 路红外黑线循迹寻路
-- [ ] **Phase 4（Sim2Real RL）**：搭建 MuJoCo 物理仿真环境，使用 PPO + 域随机化训练策略并导出纯 C 权重部署到 STM32，实现 PID / RL 双引擎切换
+**实测黄金参数（WHEELTEC R1 桌面纹丝不动）：**
+```text
+Z=5.20  KP=55.00  KD=1.80  KV=0.65  KI=0.08  YK=2.00  DZ=55,55
+```
 
 ---
 
-## 7. 开源协议（License）
+## 🧠 自己重训 RL 策略（可选）
 
-本项目采用 [MIT License](LICENSE) 开源，欢迎 Star、Fork 与交流改进。
+```bash
+cd rl_sim
+pip install -r requirements.txt
+python train_ppo_r1.py                       # 8 核并行训练 45 万步（~4.5 min）
+python export_stm32_c.py --model models_r1/best_model.zip
+# 重新编译烧录 firmware/04_BalanceCar 后，蓝牙发 RL 即可对比 PID！
+```
+
+---
+
+## 🧯 高频踩坑记录（省你两小时）
+
+1. **ST-Link 闪一下就灭 / `No STM32 target found`**：先用万用表量主板 `3.3V` 电压！若被拉低至 `~0.8V`，多半是某个外设（如 OLED）`VCC/GND` 插反了，逐个拔插即可抓出凶手。
+2. **一开速度环就往一边溜或狂冲**：盯住串口每 0.5 秒打印的 `E:左,右`——检查是否有某一路掉线变 `0`（如 `E:56,0`），以及 `M 250` 向前转时两路是否**均为正数**。
+3. **烧录建议**：VS Code OpenOCD 偶发 `Error erasing flash` 时，直接使用 `STM32_Programmer_CLI.exe -c port=SWD mode=UR -w build/Debug/04_BalanceCar.elf -v -rst` 3 秒稳烧。
+
+---
+
+## 📜 开源协议
+
+[MIT License](LICENSE) — 觉得这套 **AI-Agent-Ready** 的双引擎平衡车对你有帮助，欢迎点个 **Star** ⭐ 交流改进！

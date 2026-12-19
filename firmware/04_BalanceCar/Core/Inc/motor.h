@@ -20,6 +20,8 @@ void Motor_SetCmd(int16_t left_cmd, int16_t right_cmd);
 void   Motor_SetInvert(int8_t left_inv, int8_t right_inv);
 int8_t Motor_ToggleLeftInvert(void);
 int8_t Motor_ToggleRightInvert(void);
+int8_t Motor_GetLeftInvert(void);
+int8_t Motor_GetRightInvert(void);
 
 /* Deadzone configuration (0..500) */
 void Motor_SetDeadzone(uint16_t dz_left, uint16_t dz_right);

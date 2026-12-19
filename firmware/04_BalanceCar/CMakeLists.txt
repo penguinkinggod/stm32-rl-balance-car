@@ -48,6 +48,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/mpu6050.c
     Core/Src/oled.c
     Core/Src/motor.c
+    Core/Src/encoder.c
+    Core/Src/balance_ctrl.c
 )
 
 # Add include paths

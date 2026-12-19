@@ -52,6 +52,7 @@ typedef struct {
 } MPU6050_t;
 
 /* Public APIs */
+void MPU6050_RecoverBus(I2C_HandleTypeDef *hi2c);
 HAL_StatusTypeDef MPU6050_Init(I2C_HandleTypeDef *hi2c, MPU6050_t *dev, uint8_t *who_am_i);
 HAL_StatusTypeDef MPU6050_CalibrateGyro(I2C_HandleTypeDef *hi2c, MPU6050_t *dev, uint16_t samples);
 HAL_StatusTypeDef MPU6050_Update(I2C_HandleTypeDef *hi2c, MPU6050_t *dev, float dt_sec);

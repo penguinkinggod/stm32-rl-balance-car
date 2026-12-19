@@ -1,0 +1,101 @@
+<mujoco model="wheeltec_r1_mg310">
+  <compiler angle="radian" coordinate="local" inertiafromgeom="true"/>
+
+  <!-- 2ms physics step (500Hz); 5 substeps = 10ms (100Hz) RL policy control step -->
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="RK4" iterations="50"/>
+
+  <visual>
+    <headlight diffuse="0.7 0.7 0.7" ambient="0.35 0.35 0.35" specular="0.1 0.1 0.1"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+    <global azimuth="135" elevation="-22"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.35 0.55 0.75" rgb2="0.05 0.1 0.18" width="512" height="512"/>
+    <texture name="grid_tex" type="2d" builtin="checker" rgb1="0.88 0.90 0.92" rgb2="0.76 0.80 0.84" width="512" height="512" mark="edge" markrgb="0.2 0.2 0.2"/>
+    <material name="floor_mat" texture="grid_tex" texrepeat="12 12" texuniform="true" reflectance="0.15"/>
+    <material name="acrylic_black" rgba="0.10 0.11 0.13 1"/>
+    <material name="motor_metal"   rgba="0.72 0.75 0.78 1"/>
+    <material name="tire_rubber"   rgba="0.14 0.14 0.15 1"/>
+    <material name="rim_black"     rgba="0.22 0.22 0.25 1"/>
+    <material name="battery_pack"  rgba="0.12 0.45 0.78 1"/>
+    <material name="brass_pillar"  rgba="0.82 0.68 0.28 1"/>
+    <material name="imu_blue"      rgba="0.05 0.30 0.65 1"/>
+  </asset>
+
+  <default>
+    <geom contype="1" conaffinity="1" condim="3" friction="0.75 0.01 0.001"/>
+    <joint damping="0.0004" armature="0.00015"/>
+  </default>
+
+  <worldbody>
+    <light pos="0.5 -0.8 2.0" dir="-0.2 0.3 -1" directional="true"/>
+    <geom name="floor" type="plane" size="20 20 0.05" material="floor_mat" friction="0.75 0.01 0.001"/>
+
+    <!--
+      WHEELTEC R1 Balancing Car (MG310 7.4V 1:20 400RPM + 48mm rubber wheels):
+        - Wheel radius: 0.024 m (48 mm dia), width: 0.0192 m
+        - Track width: 0.1286 m (y = +/- 0.0643 m)
+        - Acrylic decks: 60 mm (X) x 97 mm (Y)
+        - +X = forward, +Y = left, +Z = up; +pitch (around +Y) = leaning forward
+    -->
+    <body name="chassis" pos="0 0 0.024">
+      <freejoint name="root"/>
+
+      <!-- 2x MG310 metal gear motors centered on axle -->
+      <geom name="motor_left"  type="cylinder" pos="0  0.032 0" quat="0.7071068 0.7071068 0 0"
+            size="0.0124 0.026" material="motor_metal" mass="0.060" contype="0" conaffinity="0"/>
+      <geom name="motor_right" type="cylinder" pos="0 -0.032 0" quat="0.7071068 0.7071068 0 0"
+            size="0.0124 0.026" material="motor_metal" mass="0.060" contype="0" conaffinity="0"/>
+
+      <!-- Lower acrylic plate (60 x 97 mm) -->
+      <geom name="base_plate" type="box" pos="0 0 0.016" size="0.030 0.0485 0.0018"
+            material="acrylic_black" mass="0.028"/>
+
+      <!-- STM32 + expansion board + TB6612FNG -->
+      <geom name="exp_board" type="box" pos="0 0 0.034" size="0.024 0.036 0.014"
+            material="acrylic_black" mass="0.085" contype="0" conaffinity="0"/>
+
+      <!-- 4x M3 x 40 mm brass standoffs -->
+      <geom name="pillar_fl" type="cylinder" pos=" 0.025  0.043 0.038" size="0.0025 0.020" material="brass_pillar" mass="0.004" contype="0" conaffinity="0"/>
+      <geom name="pillar_fr" type="cylinder" pos=" 0.025 -0.043 0.038" size="0.0025 0.020" material="brass_pillar" mass="0.004" contype="0" conaffinity="0"/>
+      <geom name="pillar_bl" type="cylinder" pos="-0.025  0.043 0.038" size="0.0025 0.020" material="brass_pillar" mass="0.004" contype="0" conaffinity="0"/>
+      <geom name="pillar_br" type="cylinder" pos="-0.025 -0.043 0.038" size="0.0025 0.020" material="brass_pillar" mass="0.004" contype="0" conaffinity="0"/>
+
+      <!-- Top acrylic plate -->
+      <geom name="top_deck" type="box" pos="0 0 0.060" size="0.030 0.0485 0.0018"
+            material="acrylic_black" mass="0.028"/>
+
+      <!-- 2x 14500 7.4V Li-ion battery pack on top deck -->
+      <geom name="battery_box" type="box" pos="0 0 0.072" size="0.018 0.030 0.010"
+            material="battery_pack" mass="0.065"/>
+
+      <!-- MPU6050 IMU on top deck -->
+      <geom name="imu_board" type="box" pos="0.018 -0.030 0.065" size="0.010 0.008 0.0015"
+            material="imu_blue" mass="0.003" contype="0" conaffinity="0"/>
+
+      <!-- Left wheel (48 mm diameter) -->
+      <body name="left_wheel" pos="0 0.0643 0">
+        <joint name="left_wheel_joint" type="hinge" axis="0 1 0" damping="0.0005" armature="0.0002"/>
+        <geom name="left_tire" type="cylinder" quat="0.7071068 0.7071068 0 0"
+              size="0.024 0.0096" material="tire_rubber" mass="0.024" friction="0.75 0.01 0.001"/>
+        <geom name="left_rim" type="cylinder" quat="0.7071068 0.7071068 0 0"
+              size="0.018 0.010" material="rim_black" mass="0.004" contype="0" conaffinity="0"/>
+      </body>
+
+      <!-- Right wheel (48 mm diameter) -->
+      <body name="right_wheel" pos="0 -0.0643 0">
+        <joint name="right_wheel_joint" type="hinge" axis="0 1 0" damping="0.0005" armature="0.0002"/>
+        <geom name="right_tire" type="cylinder" quat="0.7071068 0.7071068 0 0"
+              size="0.024 0.0096" material="tire_rubber" mass="0.024" friction="0.75 0.01 0.001"/>
+        <geom name="right_rim" type="cylinder" quat="0.7071068 0.7071068 0 0"
+              size="0.018 0.010" material="rim_black" mass="0.004" contype="0" conaffinity="0"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <motor name="left_motor"  joint="left_wheel_joint"  gear="1" ctrllimited="true" ctrlrange="-0.20 0.20"/>
+    <motor name="right_motor" joint="right_wheel_joint" gear="1" ctrllimited="true" ctrlrange="-0.20 0.20"/>
+  </actuator>
+</mujoco>

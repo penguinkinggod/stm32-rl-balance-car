@@ -33,20 +33,19 @@
 #include "mpu6050.h"
 #include "oled.h"
 #include "motor.h"
+#include "encoder.h"
+#include "balance_ctrl.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-typedef enum {
-  MODE_STOP   = 0,
-  MODE_MANUAL = 1,
-  MODE_TILT   = 2
-} RunMode_t;
+
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 #define RX_BUF_SIZE 48
+#define TX_BUF_SIZE 192
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -59,14 +58,18 @@ typedef enum {
 /* USER CODE BEGIN PV */
 static MPU6050_t g_mpu;
 static uint8_t g_imu_id = 0;
-static volatile uint8_t g_tick_5ms = 0; /* TIM3 5ms (200Hz) 中断置 1 */
+TIM_HandleTypeDef htim4;                /* TIM4 5ms (200Hz) 控制循环定时器 */
+static volatile uint8_t g_tick_5ms = 0; /* TIM4 5ms (200Hz) 中断置 1 */
 static uint16_t g_print_div = 0;        /* 串口打印分频计数器 */
 static uint16_t g_oled_div  = 0;        /* OLED 文本更新分频计数器 */
 static uint16_t g_led_div   = 0;        /* PC13 心跳灯分频计数器 */
+static uint8_t  g_i2c1_err  = 0;        /* I2C1 连续错误计数 */
+static int32_t  g_enc_sum_l = 0;        /* 500ms 窗口左编码器累计脉冲 */
+static int32_t  g_enc_sum_r = 0;        /* 500ms 窗口右编码器累计脉冲 */
 
-static RunMode_t g_mode = MODE_STOP;
-static int16_t g_manual_left  = 0;
-static int16_t g_manual_right = 0;
+/* 串口非阻塞发送缓冲区（避免 9600bps 下串口阻塞 5ms 平衡控制循环！） */
+static char     g_tx_buf[TX_BUF_SIZE];
+static volatile uint8_t g_tx_busy = 0;
 
 /* 串口中断接收缓冲区 */
 static uint8_t  g_rx_byte = 0;
@@ -83,9 +86,34 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+/* 非阻塞异步发送：控制循环中调用几乎零耗时 */
+static void UART_SendAsync(const char *s)
+{
+  if (g_tx_busy || s == NULL) {
+    return;
+  }
+  size_t len = strlen(s);
+  if (len == 0U) {
+    return;
+  }
+  if (len >= TX_BUF_SIZE) {
+    len = TX_BUF_SIZE - 1U;
+  }
+  memcpy(g_tx_buf, s, len);
+  g_tx_busy = 1;
+  if (HAL_UART_Transmit_IT(&huart1, (uint8_t *)g_tx_buf, (uint16_t)len) != HAL_OK) {
+    g_tx_busy = 0;
+  }
+}
+
+/* 开机阶段或指令回复用：短等待后发送，防止信息丢失 */
 static void UART_SendStr(const char *s)
 {
-  HAL_UART_Transmit(&huart1, (uint8_t *)s, (uint16_t)strlen(s), 50);
+  uint32_t t0 = HAL_GetTick();
+  while (g_tx_busy && (HAL_GetTick() - t0 < 120U)) {
+  }
+  g_tx_busy = 0;
+  HAL_UART_Transmit(&huart1, (uint8_t *)s, (uint16_t)strlen(s), 150);
 }
 
 /* 将浮点数转为两位小数字符串（如 "-0.45"），不依赖 -u _printf_float */
@@ -97,80 +125,257 @@ static void FormatFloat2(char *out, size_t size, float val)
   snprintf(out, size, "%c%d.%02d", sign, (int)(abs_v / 100), (int)(abs_v % 100));
 }
 
+/* 轻量级浮点解析（不引入 strtof 节省 Flash） */
+static uint8_t ParseFloat(const char *s, float *out)
+{
+  while (*s == ' ' || *s == '\t') s++;
+  if (*s == '\0') return 0;
+
+  float sign = 1.0f;
+  if (*s == '-') { sign = -1.0f; s++; }
+  else if (*s == '+') { s++; }
+
+  if (!isdigit((unsigned char)*s) && *s != '.') return 0;
+
+  float val = 0.0f;
+  while (isdigit((unsigned char)*s)) {
+    val = val * 10.0f + (float)(*s - '0');
+    s++;
+  }
+  if (*s == '.') {
+    s++;
+    float frac = 0.1f;
+    while (isdigit((unsigned char)*s)) {
+      val += (float)(*s - '0') * frac;
+      frac *= 0.1f;
+      s++;
+    }
+  }
+  *out = sign * val;
+  return 1;
+}
+
+static void PrintParams(void)
+{
+  BalanceParams_t *p = Balance_GetParams();
+  char s_z[12], s_kp[12], s_kd[12], s_kv[12], s_ki[12], s_yk[12];
+  char buf[188];
+  FormatFloat2(s_z,  sizeof(s_z),  p->roll_zero);
+  FormatFloat2(s_kp, sizeof(s_kp), p->kp);
+  FormatFloat2(s_kd, sizeof(s_kd), p->kd);
+  FormatFloat2(s_kv, sizeof(s_kv), p->kv);
+  FormatFloat2(s_ki, sizeof(s_ki), p->ki_v);
+  FormatFloat2(s_yk, sizeof(s_yk), p->kyaw);
+
+  snprintf(buf, sizeof(buf),
+           "[PARAM] Z=%s s=%d inv=%d,%d einv=%d,%d | KP=%s KD=%s KV=%s KI=%s YK=%s | DZ=%u,%u\r\n",
+           s_z, (int)p->axis_sign, (int)Motor_GetLeftInvert(), (int)Motor_GetRightInvert(),
+           (int)Encoder_GetLeftInvert(), (int)Encoder_GetRightInvert(),
+           s_kp, s_kd, s_kv, s_ki, s_yk,
+           (unsigned)p->dz_left, (unsigned)p->dz_right);
+  UART_SendAsync(buf);
+}
+
 static void PrintHelp(void)
 {
   UART_SendStr(
-    "Commands (send with CRLF):\r\n"
-    "  M <val>        : Both motors raw PWM (-1000..1000), e.g. M 350\r\n"
-    "  M <L> <R>      : Left & Right raw PWM, e.g. M 300 -300\r\n"
-    "  B              : Bench tilt-linked demo (Pitch -> motors, >45deg stop)\r\n"
-    "  IL / IR        : Invert Left / Right motor direction\r\n"
-    "  S (or 0)       : Emergency STOP\r\n"
+    "Cmds: S(stop) P(PID) RL(PPO) SAVE | M <L> [R] | Z0/Z KP/KD/KV/KI/YK/DZ\r\n"
+    "      IL/IR/IA/EL/ER(invert) | F/B/L/R/X(drive) | I(info)\r\n"
   );
+}
+
+static void Init_TIM4_5ms(void)
+{
+  __HAL_RCC_TIM4_CLK_ENABLE();
+  htim4.Instance               = TIM4;
+  htim4.Init.Prescaler         = 71U;
+  htim4.Init.CounterMode       = TIM_COUNTERMODE_UP;
+  htim4.Init.Period            = 4999U;
+  htim4.Init.ClockDivision     = TIM_CLOCKDIVISION_DIV1;
+  htim4.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_ENABLE;
+  HAL_TIM_Base_Init(&htim4);
+
+  HAL_NVIC_SetPriority(TIM4_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(TIM4_IRQn);
+  HAL_TIM_Base_Start_IT(&htim4);
 }
 
 static void ProcessSerialCommand(char *cmd)
 {
-  char resp[96];
+  char resp[128];
+  BalanceParams_t *p = Balance_GetParams();
 
-  /* Trim leading whitespace */
-  while (*cmd == ' ' || *cmd == '\t') {
-    cmd++;
-  }
-  if (*cmd == '\0') {
-    return;
-  }
+  while (*cmd == ' ' || *cmd == '\t') cmd++;
+  if (*cmd == '\0') return;
 
-  /* Uppercase first two chars for easy matching */
   char c0 = (char)toupper((unsigned char)cmd[0]);
   char c1 = (char)toupper((unsigned char)cmd[1]);
 
-  if (c0 == 'S' || c0 == '0')
+  if (c0 == 'S' && c1 == 'A')
   {
-    g_mode = MODE_STOP;
-    g_manual_left = 0;
-    g_manual_right = 0;
-    Motor_Stop();
-    UART_SendStr("[CMD] STOP! Motors = 0\r\n");
+    /* SAVE: 永久保存到 STM32 内部 Flash，断电重启不丢！ */
+    Balance_SetMode(BAL_MODE_STOP);
+    HAL_TIM_Base_Stop_IT(&htim3);
+    uint8_t ok = Balance_SaveToFlash();
+    HAL_TIM_Base_Start_IT(&htim3);
+    UART_SendAsync(ok ? "[OK] Saved to Flash! Reboot keeps all params.\r\n"
+                      : "[ERR] Flash save failed!\r\n");
+  }
+  else if (c0 == 'S' || c0 == '0')
+  {
+    Balance_SetMode(BAL_MODE_STOP);
+    UART_SendAsync("[CMD] STOP\r\n");
+  }
+  else if (c0 == 'R' && c1 == 'L')
+  {
+    Balance_SetMode(BAL_MODE_RL);
+    UART_SendAsync("[CMD] MODE -> RL (MuJoCo PPO 100Hz)\r\n");
+  }
+  else if (c0 == 'P' && (c1 == '\0' || c1 == ' '))
+  {
+    Balance_SetMode(BAL_MODE_PID);
+    UART_SendAsync("[CMD] MODE -> PID (200Hz)\r\n");
   }
   else if (c0 == 'M')
   {
-    char *p = cmd + 1;
+    char *q = cmd + 1;
     char *end1 = NULL;
-    long l = strtol(p, &end1, 10);
-    if (end1 != p) {
+    long l = strtol(q, &end1, 10);
+    if (end1 != q) {
       char *end2 = NULL;
       long r = strtol(end1, &end2, 10);
-      if (end2 == end1) {
-        r = l;
-      }
-      g_mode = MODE_MANUAL;
-      g_manual_left  = (int16_t)l;
-      g_manual_right = (int16_t)r;
-      Motor_SetRawPWM(g_manual_left, g_manual_right);
-      snprintf(resp, sizeof(resp), "[CMD] MANUAL PWM -> L=%d, R=%d\r\n",
-               Motor_GetLeftPWM(), Motor_GetRightPWM());
-      UART_SendStr(resp);
+      if (end2 == end1) r = l;
+      Balance_SetMode(BAL_MODE_MANUAL);
+      Motor_SetRawPWM((int16_t)l, (int16_t)r);
+      snprintf(resp, sizeof(resp), "[CMD] MANU L=%d R=%d\r\n",
+               (int)Motor_GetLeftPWM(), (int)Motor_GetRightPWM());
+      UART_SendAsync(resp);
     } else {
-      UART_SendStr("[ERR] Usage: M 350  or  M 300 -300\r\n");
+      UART_SendAsync("[ERR] Usage: M 300 or M 300 0\r\n");
     }
   }
-  else if (c0 == 'B')
+  else if (c0 == 'Z' && c1 == '0')
   {
-    g_mode = MODE_TILT;
-    UART_SendStr("[CMD] TILT DEMO ON! Tilt IMU forward/back (|Pitch|>45deg auto-stops)\r\n");
+    p->roll_zero = g_mpu.roll;
+    char s_z[12];
+    FormatFloat2(s_z, sizeof(s_z), p->roll_zero);
+    snprintf(resp, sizeof(resp), "[CMD] Zero captured: Z=%s deg\r\n", s_z);
+    UART_SendAsync(resp);
+  }
+  else if (c0 == 'Z')
+  {
+    float v = 0.0f;
+    if (ParseFloat(cmd + 1, &v)) {
+      p->roll_zero = v;
+      PrintParams();
+    }
+  }
+  else if (c0 == 'K' && c1 == 'P')
+  {
+    float v = 0.0f;
+    if (ParseFloat(cmd + 2, &v)) { p->kp = v; PrintParams(); }
+  }
+  else if (c0 == 'K' && c1 == 'D')
+  {
+    float v = 0.0f;
+    if (ParseFloat(cmd + 2, &v)) { p->kd = v; PrintParams(); }
+  }
+  else if (c0 == 'K' && c1 == 'V')
+  {
+    float v = 0.0f;
+    if (ParseFloat(cmd + 2, &v)) { p->kv = v; PrintParams(); }
+  }
+  else if (c0 == 'Y' && c1 == 'K')
+  {
+    float v = 0.0f;
+    if (ParseFloat(cmd + 2, &v)) {
+      p->kyaw = v;
+      char s_y[12], resp[40];
+      FormatFloat2(s_y, sizeof(s_y), v);
+      snprintf(resp, sizeof(resp), "[CMD] YK=%s\r\n", s_y);
+      UART_SendAsync(resp);
+    }
+  }
+  else if (c0 == 'K' && c1 == 'I')
+  {
+    float v = 0.0f;
+    if (ParseFloat(cmd + 2, &v)) { p->ki_v = v; PrintParams(); }
+  }
+  else if (c0 == 'D' && c1 == 'Z')
+  {
+    char *q = cmd + 2;
+    char *end1 = NULL;
+    long dl = strtol(q, &end1, 10);
+    if (end1 != q) {
+      char *end2 = NULL;
+      long dr = strtol(end1, &end2, 10);
+      if (end2 == end1) dr = dl;
+      if (dl < 0) dl = 0;
+      if (dr < 0) dr = 0;
+      p->dz_left  = (uint16_t)dl;
+      p->dz_right = (uint16_t)dr;
+      Balance_ApplyDeadzone();
+      PrintParams();
+    }
+  }
+  else if (c0 == 'E' && c1 == 'L')
+  {
+    int8_t inv = Encoder_ToggleLeftInvert();
+    snprintf(resp, sizeof(resp), "[CMD] Enc Left inv=%d\r\n", (int)inv);
+    UART_SendAsync(resp);
+  }
+  else if (c0 == 'E' && c1 == 'R')
+  {
+    int8_t inv = Encoder_ToggleRightInvert();
+    snprintf(resp, sizeof(resp), "[CMD] Enc Right inv=%d\r\n", (int)inv);
+    UART_SendAsync(resp);
   }
   else if (c0 == 'I' && c1 == 'L')
   {
     int8_t inv = Motor_ToggleLeftInvert();
-    snprintf(resp, sizeof(resp), "[CMD] Left motor invert = %d\r\n", (int)inv);
-    UART_SendStr(resp);
+    snprintf(resp, sizeof(resp), "[CMD] Left inv=%d\r\n", (int)inv);
+    UART_SendAsync(resp);
   }
   else if (c0 == 'I' && c1 == 'R')
   {
     int8_t inv = Motor_ToggleRightInvert();
-    snprintf(resp, sizeof(resp), "[CMD] Right motor invert = %d\r\n", (int)inv);
-    UART_SendStr(resp);
+    snprintf(resp, sizeof(resp), "[CMD] Right inv=%d\r\n", (int)inv);
+    UART_SendAsync(resp);
+  }
+  else if (c0 == 'I' && c1 == 'A')
+  {
+    p->axis_sign = (int8_t)(-p->axis_sign);
+    snprintf(resp, sizeof(resp), "[CMD] Axis sign=%d\r\n", (int)p->axis_sign);
+    UART_SendAsync(resp);
+  }
+  else if (c0 == 'I' && (c1 == '\0' || c1 == ' '))
+  {
+    PrintParams();
+  }
+  else if (c0 == 'F')
+  {
+    Balance_SetDrive(0.65f, 0.0f);
+    UART_SendAsync("[DRV] FORWARD\r\n");
+  }
+  else if (c0 == 'B')
+  {
+    Balance_SetDrive(-0.65f, 0.0f);
+    UART_SendAsync("[DRV] BACKWARD\r\n");
+  }
+  else if (c0 == 'L')
+  {
+    Balance_SetDrive(0.0f, -0.65f);
+    UART_SendAsync("[DRV] LEFT\r\n");
+  }
+  else if (c0 == 'R' && (c1 == '\0' || c1 == ' '))
+  {
+    Balance_SetDrive(0.0f, 0.65f);
+    UART_SendAsync("[DRV] RIGHT\r\n");
+  }
+  else if (c0 == 'X')
+  {
+    Balance_SetDrive(0.0f, 0.0f);
+    UART_SendAsync("[DRV] HOVER\r\n");
   }
   else if (c0 == 'H' || c0 == '?')
   {
@@ -178,8 +383,8 @@ static void ProcessSerialCommand(char *cmd)
   }
   else
   {
-    snprintf(resp, sizeof(resp), "[ERR] Unknown cmd: '%s' (send H for help)\r\n", cmd);
-    UART_SendStr(resp);
+    snprintf(resp, sizeof(resp), "[ERR] '%s' (send H)\r\n", cmd);
+    UART_SendAsync(resp);
   }
 }
 /* USER CODE END 0 */
@@ -223,12 +428,23 @@ int main(void)
   char oled_line[32];
   uint8_t who_am_i = 0;
 
-  /* 0. 初始化电机 PWM (TIM2 CH1~CH4)，保证上电瞬间绝对静止 */
-  Motor_Init(&htim2);
+  /* 0. 切换 USART1 波特率为 9600 bps，I2C1 降到 200kHz 提高抗电机碳刷干扰能力 */
+  huart1.Init.BaudRate = 9600;
+  HAL_UART_Init(&huart1);
+  hi2c1.Init.ClockSpeed = 200000;
+  HAL_I2C_Init(&hi2c1);
 
-  UART_SendStr("\r\n=== BalanceCar Step 2: IMU + OLED + L9110S Motors ===\r\n");
+  /* 1. 初始化双路硬件编码器 (TIM2 PA0/PA1, TIM3 PA6/PA7)、TIM1 电机 PWM (PA8/PA11) 与控制器 */
+  Encoder_Init();
+  Motor_Init(NULL);
+  Balance_Init();
+  uint8_t loaded_cfg = Balance_LoadFromFlash();
 
-  /* 1. 初始化 OLED (I2C2: PB10/PB11) */
+  UART_SendStr("\r\n=== BalanceCar R1 MG310-Encoder (PID + RL) @9600bps ===\r\n");
+  UART_SendStr(loaded_cfg ? "[OK] Loaded saved params & polarity from Flash!\r\n"
+                          : "[INFO] Using built-in defaults (send SAVE to persist).\r\n");
+
+  /* 2. 初始化 OLED (I2C2: PB10/PB11) */
   if (OLED_Init(&hi2c2) == HAL_OK)
   {
     UART_SendStr("[OK] OLED Ready (I2C2).\r\n");
@@ -247,11 +463,11 @@ int main(void)
     UART_SendStr(msg);
   }
 
-  /* 2. 初始化 MPU6050/MPU6500 (I2C1: PB6/PB7) */
+  /* 3. 初始化 MPU6050/MPU6500 (I2C1: PB6/PB7) */
   while (MPU6050_Init(&hi2c1, &g_mpu, &who_am_i) != HAL_OK)
   {
     snprintf(msg, sizeof(msg),
-             "[ERR] MPU Init Failed! WHO_AM_I=0x%02X (expect 0x68/0x70). Retrying...\r\n",
+             "[ERR] MPU Init Failed! WHO_AM_I=0x%02X. Retrying...\r\n",
              who_am_i);
     UART_SendStr(msg);
     if (OLED_IsReady())
@@ -266,13 +482,13 @@ int main(void)
   g_imu_id = who_am_i;
 
   snprintf(msg, sizeof(msg),
-           "[OK] IMU Found (WHO_AM_I=0x%02X). Keep still for gyro calibration...\r\n",
+           "[OK] IMU 0x%02X Found. Keep still 0.5s...\r\n",
            who_am_i);
   UART_SendStr(msg);
 
   if (OLED_IsReady())
   {
-    snprintf(oled_line, sizeof(oled_line), "MODE:STOP   0x%02X", who_am_i);
+    snprintf(oled_line, sizeof(oled_line), "STOP        0x%02X", who_am_i);
     OLED_ShowString8x16(0, 0, oled_line);
     OLED_ShowString8x16(1, 0, "Calibrating...  ");
     OLED_ShowString8x16(2, 0, "Keep Still!     ");
@@ -281,12 +497,12 @@ int main(void)
   }
 
   MPU6050_CalibrateGyro(&hi2c1, &g_mpu, 200);
-  UART_SendStr("[OK] Calibration done! Motors READY (STOP mode).\r\n");
+  UART_SendStr("[OK] READY! Balance axis = Roll/Gx.\r\n");
   PrintHelp();
 
-  /* 启动 USART1 中断接收 & TIM3 5ms 定时中断 */
+  /* 启动 USART1 中断接收 & TIM4 5ms 定时中断 */
   HAL_UART_Receive_IT(&huart1, &g_rx_byte, 1);
-  HAL_TIM_Base_Start_IT(&htim3);
+  Init_TIM4_5ms();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -296,7 +512,7 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    /* 优先处理串口收到的完整指令 */
+    /* 优先处理串口 / 蓝牙指令 */
     if (g_rx_ready)
     {
       char cmd_copy[RX_BUF_SIZE];
@@ -313,56 +529,51 @@ int main(void)
     {
       g_tick_5ms = 0;
 
-      /* 1. 每 5ms (200Hz) 读取 IMU 并卡尔曼滤波 */
+      /* 1. 每 5ms (200Hz) 读取 IMU 并卡尔曼滤波（内部自带 <0.3ms I2C1 抗干扰自愈） */
       if (MPU6050_Update(&hi2c1, &g_mpu, 0.005f) != HAL_OK)
       {
-        Motor_Stop();
-        UART_SendStr("[ERR] I2C read failed! Motors stopped.\r\n");
-        HAL_Delay(200);
+        if (++g_i2c1_err >= 4U)
+        {
+          g_i2c1_err = 4U;
+          Motor_Stop();
+          UART_SendAsync("[ERR] I2C1 read failed!\r\n");
+        }
         continue;
       }
+      g_i2c1_err = 0;
 
-      /* 2. 根据当前模式更新电机输出 */
-      if (g_mode == MODE_TILT)
-      {
-        if (fabsf(g_mpu.pitch) > 45.0f)
-        {
-          Motor_Stop();
-        }
-        else
-        {
-          /* 桌面手倾负反馈体验：前倾正转、后倾反转，倾角越大转越快 */
-          float u = 22.0f * g_mpu.pitch + 1.2f * g_mpu.gy;
-          if (u > 750.0f)  u = 750.0f;
-          if (u < -750.0f) u = -750.0f;
-          /* 轻微死区避免平放时电机嗡嗡响 */
-          if (fabsf(g_mpu.pitch) < 2.0f) {
-            u = 0.0f;
-          }
-          Motor_SetRawPWM((int16_t)u, (int16_t)u);
-        }
-      }
-      else if (g_mode == MODE_STOP)
-      {
-        Motor_Stop();
-      }
-      /* MODE_MANUAL 下保持 Motor_SetRawPWM 已设定的值 */
+      /* 1.5 读取双路硬件编码器 5ms 增量脉冲（TIM2 左, TIM3 右） */
+      int16_t enc_l = 0, enc_r = 0;
+      Encoder_ReadDelta(&enc_l, &enc_r);
+      g_enc_sum_l += enc_l;
+      g_enc_sum_r += enc_r;
+
+      /* 2. 执行双引擎平衡控制（真实编码器串级 PID @ 200Hz / MuJoCo PPO RL @ 100Hz） */
+      Balance_SetEncoders(enc_l, enc_r);
+      Balance_SetYawRate(g_mpu.gz);
+      Balance_Step5ms(g_mpu.roll, g_mpu.gx);
 
       /* 3. 每 100ms (10Hz) 更新 OLED 显存中的文字内容 */
       if (OLED_IsReady() && (++g_oled_div >= 20U))
       {
         g_oled_div = 0;
-        const char *mode_str = (g_mode == MODE_MANUAL) ? "MANU" :
-                               (g_mode == MODE_TILT)   ? "TILT" : "STOP";
-        char s_pitch[12], s_gy[12];
-        FormatFloat2(s_pitch, sizeof(s_pitch), g_mpu.pitch);
-        FormatFloat2(s_gy,    sizeof(s_gy),    g_mpu.gy);
+        BalanceMode_t m = Balance_GetMode();
+        BalanceParams_t *bp = Balance_GetParams();
+        const char *m_tag = (m == BAL_MODE_PID)    ? (Balance_IsFallen() ? "PID[F]" : "PID   ") :
+                            (m == BAL_MODE_RL)     ? (Balance_IsFallen() ? "RL [F]" : "RL    ") :
+                            (m == BAL_MODE_MANUAL) ? "MANUAL" : "STOP  ";
 
-        snprintf(oled_line, sizeof(oled_line), "MODE:%s   0x%02X", mode_str, g_imu_id);
+        float rel_roll = (g_mpu.roll - bp->roll_zero) * (float)bp->axis_sign;
+        float rel_gx   = g_mpu.gx * (float)bp->axis_sign;
+        char s_r[12], s_gx[12];
+        FormatFloat2(s_r,  sizeof(s_r),  rel_roll);
+        FormatFloat2(s_gx, sizeof(s_gx), rel_gx);
+
+        snprintf(oled_line, sizeof(oled_line), "%s      0x%02X", m_tag, g_imu_id);
         OLED_ShowString8x16(0, 0, oled_line);
-        snprintf(oled_line, sizeof(oled_line), "Pitch:%7.7sdeg", s_pitch);
+        snprintf(oled_line, sizeof(oled_line), "Roll :%7.7sdeg", s_r);
         OLED_ShowString8x16(1, 0, oled_line);
-        snprintf(oled_line, sizeof(oled_line), "Gy   :%7.7sdps", s_gy);
+        snprintf(oled_line, sizeof(oled_line), "Gx   :%7.7sdps", s_gx);
         OLED_ShowString8x16(2, 0, oled_line);
         snprintf(oled_line, sizeof(oled_line), "L:%+5d  R:%+5d",
                  (int)Motor_GetLeftPWM(), (int)Motor_GetRightPWM());
@@ -372,18 +583,22 @@ int main(void)
       /* 4. 每次 5ms 只发 64 字节 (~1.4ms) 给 OLED，绝不阻塞控制循环 */
       OLED_RefreshStep();
 
-      /* 5. 每 400ms 串口打印一次状态 */
-      if (++g_print_div >= 80U)
+      /* 5. 每 500ms 非阻塞异步上报精简遥测（0ms 阻塞） */
+      if (++g_print_div >= 100U)
       {
         g_print_div = 0;
-        char s_pitch[12], s_gy[12];
-        FormatFloat2(s_pitch, sizeof(s_pitch), g_mpu.pitch);
-        FormatFloat2(s_gy,    sizeof(s_gy),    g_mpu.gy);
+        BalanceParams_t *bp = Balance_GetParams();
+        float rel_roll = (g_mpu.roll - bp->roll_zero) * (float)bp->axis_sign;
+        char s_r[12], s_gx[12];
+        FormatFloat2(s_r,  sizeof(s_r),  rel_roll);
+        FormatFloat2(s_gx, sizeof(s_gx), g_mpu.gx * (float)bp->axis_sign);
 
-        snprintf(msg, sizeof(msg),
-                 "Pitch:%s deg, Gy:%s dps | PWM L:%d R:%d\r\n",
-                 s_pitch, s_gy, (int)Motor_GetLeftPWM(), (int)Motor_GetRightPWM());
-        UART_SendStr(msg);
+        snprintf(msg, sizeof(msg), "R:%s G:%s L:%d R:%d E:%ld,%ld\r\n",
+                 s_r, s_gx, (int)Motor_GetLeftPWM(), (int)Motor_GetRightPWM(),
+                 (long)g_enc_sum_l, (long)g_enc_sum_r);
+        g_enc_sum_l = 0;
+        g_enc_sum_r = 0;
+        UART_SendAsync(msg);
       }
 
       /* 6. 每 500ms 闪烁一次 PC13，表示主循环正常运行 */
@@ -439,7 +654,7 @@ void SystemClock_Config(void)
 /* USER CODE BEGIN 4 */
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
-  if (htim->Instance == TIM3)
+  if (htim->Instance == TIM4)
   {
     g_tick_5ms = 1;
   }
@@ -467,10 +682,19 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
   }
 }
 
+void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
+{
+  if (huart->Instance == USART1)
+  {
+    g_tx_busy = 0;
+  }
+}
+
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
   if (huart->Instance == USART1)
   {
+    g_tx_busy = 0;
     g_rx_len = 0;
     HAL_UART_Receive_IT(&huart1, &g_rx_byte, 1);
   }
